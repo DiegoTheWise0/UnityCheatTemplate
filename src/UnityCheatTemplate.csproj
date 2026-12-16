@@ -12,7 +12,7 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-		<Reference Include="References\**\*.dll" />
+		<Reference Include="References\**\*.dll" Publicize="true" />
 	</ItemGroup>
 
 	<ItemGroup>
@@ -20,7 +20,15 @@
 	</ItemGroup>
 
 	<ItemGroup>
-	  <Folder Include="References\Game\" />
-	  <Folder Include="References\Unity\" />
+	  <Folder Include="Resources\" />
+	</ItemGroup>
+
+	<ItemGroup>
+	  <PackageReference Include="Costura.Fody" Version="5.8.0-alpha0098">
+		  <IncludeAssets>runtime; compile; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+		  <PrivateAssets>all</PrivateAssets>
+	  </PackageReference>
+	  <PackageReference Include="BepInEx.AssemblyPublicizer.MSBuild" Version="0.4.3" PrivateAssets="all" />
+	  <PackageReference Include="Lib.Harmony" Version="2.4.3" />
 	</ItemGroup>
 </Project>

@@ -1,242 +1,204 @@
+<# :
 @echo off
-setlocal enabledelayedexpansion
+rem Batch launcher. Everything below the closing comment marker is PowerShell.
+rem Usage: injector.bat [-Action Inject ^| Build]
+set "SCRIPT_PATH=%~f0"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([ScriptBlock]::Create((Get-Content -LiteralPath $env:SCRIPT_PATH -Raw))) %*"
+exit /b %errorlevel%
+#>
 
-set project_name=UnityCheatTemplate
-set game_name=GameName
-set injector_path=submodules\SharpMonoInjector\dist\SharpMonoInjector.exe
-set dll_path=src\bin\%project_name%.dll
-set project_path=src\%project_name%.csproj
-set auto_build=true
-
-title SharpMonoInjector Manager
-mode con: cols=70 lines=25
-
-:main_menu
-cls
-echo.
-echo    ========================================
-echo         SHARPMONOINJECTOR MANAGER
-echo    ========================================
-echo.
-echo        Project: %project_name%
-echo        Target:  %game_name%
-echo.
-echo    ========================================
-echo.
-echo        [1] Inject DLL into Process
-echo        [2] Build Project Only
-echo        [3] Rebuild Injector
-echo        [4] Update Settings
-echo        [X] Exit
-echo.
-echo    ========================================
-echo.
-set /p choice=    Select option [1-4, X]: 
-
-if /i "!choice!"=="1" goto inject
-if /i "!choice!"=="2" goto build_only
-if /i "!choice!"=="3" goto rebuild_injector
-if /i "!choice!"=="4" goto update_settings
-if /i "!choice!"=="X" goto exit_program
-goto main_menu
-
-:inject
-cls
-echo.
-echo    ========================================
-echo              INJECTING DLL
-echo    ========================================
-echo.
-
-REM Check if we should auto-build
-if /i "!auto_build!"=="true" (
-    echo    Auto-build enabled. Building project...
-    if not exist "!project_path!" (
-        echo    [ERROR] Project not found: !project_path!
-        echo.
-        pause
-        goto main_menu
-    )
-    
-    dotnet build "!project_path!" -c Release --nologo
-    if errorlevel 1 (
-        echo    [ERROR] Build failed!
-        echo.
-        pause
-        goto main_menu
-    )
-    
-    if not exist "!dll_path!" (
-        echo    [ERROR] DLL not found after build: !dll_path!
-        echo.
-        pause
-        goto main_menu
-    )
-    echo    Build completed.
-) else (
-    echo    Auto-build disabled. Using existing DLL.
-    if not exist "!dll_path!" (
-        echo    [ERROR] DLL not found: !dll_path!
-        echo    Enable auto-build or build manually first.
-        echo.
-        pause
-        goto main_menu
-    )
+[CmdletBinding()]
+param(
+    [ValidateSet('Menu', 'Inject', 'Build')]
+    [string]$Action = 'Menu'
 )
 
-echo    Checking for %game_name% process...
-tasklist /FI "IMAGENAME eq %game_name%.exe" 2>nul | find /I "%game_name%.exe" >nul
-if errorlevel 1 (
-    echo    [WARNING] %game_name% is not running.
-    echo    Start the game and try again.
-    echo.
-    pause
-    goto main_menu
-)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$Root = Split-Path -Parent $env:SCRIPT_PATH
+Set-Location -LiteralPath $Root
 
-echo    Injecting %project_name%.dll...
-if not exist "!injector_path!" call :ensure_injector
-if not exist "!injector_path!" (
-    echo    [ERROR] SharpMonoInjector.exe not found!
-    echo.
-    pause
-    goto main_menu
-)
+$SettingsFile = Join-Path $Root 'injector.settings.json'
+$InjectorDir  = Join-Path $Root 'submodules\SharpMonoInjector'
+$InjectorProj = Join-Path $InjectorDir 'src\SharpMonoInjector.Console\SharpMonoInjector.Console.csproj'
+$InjectorExe  = Join-Path $InjectorDir 'build\release\smi.exe'
+$InjectorZip  = 'https://github.com/warbler/SharpMonoInjector/archive/refs/heads/master.zip'
 
-"!injector_path!" inject -p "%game_name%" -a "!dll_path!" -n %project_name% -c Loader -m Load
-if errorlevel 1 (
-    echo    [ERROR] Injection failed!
-) else (
-    echo    [SUCCESS] Injection completed!
-)
+$Settings = [ordered]@{
+    ProjectName = 'UnityCheatTemplate'
+    GameName    = 'GameName'
+    AutoBuild   = $true
+}
 
-echo.
-pause
-color
-goto main_menu
+# --- Settings ---------------------------------------------------------------
 
-:build_only
-cls
-echo.
-echo    ========================================
-echo              BUILDING PROJECT
-echo    ========================================
-echo.
-echo    Building %project_name%...
+function Import-Settings {
+    if (-not (Test-Path -LiteralPath $SettingsFile)) { return }
+    try {
+        $saved = Get-Content -LiteralPath $SettingsFile -Raw | ConvertFrom-Json
+        foreach ($key in @($Settings.Keys)) {
+            if ($saved.PSObject.Properties[$key]) { $Settings[$key] = $saved.$key }
+        }
+    }
+    catch {
+        Write-Warning "Could not read $SettingsFile. Using defaults."
+    }
+}
 
-if not exist "!project_path!" (
-    echo    [ERROR] Project not found: !project_path!
-) else (
-    dotnet build "!project_path!" -c Release --nologo
-    if errorlevel 1 (
-        echo    [ERROR] Build failed!
-    ) else (
-        echo    [SUCCESS] Build completed!
-    )
-)
-echo.
-pause
-goto main_menu
+function Export-Settings {
+    $Settings | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding UTF8
+}
 
-:rebuild_injector
-cls
-echo.
-echo    ========================================
-echo           REBUILDING INJECTOR
-echo    ========================================
-echo.
-call :ensure_injector force
-echo.
-pause
-goto main_menu
+function Update-Settings {
+    $name = Read-Host "Project name [$($Settings.ProjectName)]"
+    if ($name.Trim()) { $Settings.ProjectName = $name.Trim() }
 
-:update_settings
-cls
-echo.
-echo    ========================================
-echo             UPDATE SETTINGS
-echo    ========================================
-echo.
-echo    Current Project Name: %project_name%
-set /p new_project=    New Project Name (Enter to keep): 
-if not "!new_project!"=="" set project_name=!new_project!
+    $game = Read-Host "Game process name [$($Settings.GameName)]"
+    if ($game.Trim()) { $Settings.GameName = $game.Trim() -replace '\.exe$', '' }
 
-echo.
-echo    Current Game Name: %game_name%
-set /p new_game=    New Game Name (Enter to keep): 
-if not "!new_game!"=="" set game_name=!new_game!
+    $current = if ($Settings.AutoBuild) { 'y' } else { 'n' }
+    $auto = (Read-Host "Auto-build before injecting? (y/n) [$current]").Trim()
+    if ($auto -in 'y', 'n') { $Settings.AutoBuild = ($auto -eq 'y') }
 
-set injector_path=submodules\SharpMonoInjector\dist\SharpMonoInjector.exe
-set dll_path=src\bin\%project_name%.dll
-echo.
-echo    [SUCCESS] Settings updated!
-echo.
-pause
-goto main_menu
+    Export-Settings
+    Write-Host 'Settings saved.' -ForegroundColor Green
+}
 
-:exit_program
-cls
-echo.
-echo    ========================================
-echo                 GOODBYE
-echo    ========================================
-echo.
-echo    Closing SharpMonoInjector Manager...
-echo.
-timeout /t 2 /nobreak >nul
-exit /b 0
+# --- Build and inject -------------------------------------------------------
 
-:ensure_injector
-if "%~1"=="force" (
-    echo    Forcing rebuild of SharpMonoInjector...
-    if exist "submodules\SharpMonoInjector" rmdir /s /q "submodules\SharpMonoInjector" 2>nul
-)
+function Get-DllPath {
+    Join-Path $Root "src\bin\$($Settings.ProjectName).dll"
+}
 
-if exist "!injector_path!" (
-    if not "%~1"=="force" (
-        echo    SharpMonoInjector.exe already exists.
-        exit /b 0
-    )
-)
+function Invoke-DotNet {
+    param([Parameter(Mandatory)][string[]]$Arguments)
 
-echo    Ensuring SharpMonoInjector is available...
-if not exist "submodules\SharpMonoInjector\SharpMonoInjector.csproj" (
-    echo    Downloading SharpMonoInjectorCore...
-    powershell -Command "Invoke-WebRequest -Uri 'https://github.com/winstxnhdw/SharpMonoInjectorCore/archive/refs/heads/main.zip' -OutFile 'temp.zip'" >nul 2>&1
-    if errorlevel 1 (
-        echo    [ERROR] Download failed.
-        exit /b 1
-    )
-    
-    echo    Extracting...
-    powershell -Command "Expand-Archive -Path 'temp.zip' -DestinationPath '.' -Force" >nul 2>&1
-    
-    if not exist "submodules\SharpMonoInjector" mkdir "submodules\SharpMonoInjector"
-    
-    if exist "SharpMonoInjectorCore-main" (
-        xcopy /E /I /Y "SharpMonoInjectorCore-main\*" "submodules\SharpMonoInjector\" >nul
-        rmdir /s /q "SharpMonoInjectorCore-main" 2>nul
-    ) else (
-        xcopy /E /I /Y "SharpMonoInjector-main\*" "submodules\SharpMonoInjector\" >nul
-        rmdir /s /q "SharpMonoInjector-main" 2>nul
-    )
-    del "temp.zip" 2>nul
-)
+    if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+        throw 'The .NET SDK is required, but "dotnet" was not found on PATH.'
+    }
+    & dotnet @Arguments | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "dotnet $($Arguments[0]) failed (exit code $LASTEXITCODE)." }
+}
 
-echo    Building SharpMonoInjector...
-dotnet --info >nul 2>&1
-if errorlevel 1 (
-    echo    [ERROR] .NET SDK required.
-    exit /b 1
-)
+function Build-Project {
+    $project = Join-Path $Root "src\$($Settings.ProjectName).csproj"
+    if (-not (Test-Path -LiteralPath $project)) { throw "Project not found: $project" }
 
-cd "submodules\SharpMonoInjector" && dotnet publish --verbosity quiet >nul 2>&1
-if errorlevel 1 cd "submodules\SharpMonoInjector" && dotnet build >nul 2>&1
-cd ..\..
+    Write-Host "Building $($Settings.ProjectName)..." -ForegroundColor Cyan
+    Invoke-DotNet 'build', $project, '-c', 'Release', '--nologo'
+    Write-Host 'Build completed.' -ForegroundColor Green
+}
 
-if exist "!injector_path!" (
-    echo    [SUCCESS] SharpMonoInjector ready!
-) else (
-    echo    [ERROR] Failed to build SharpMonoInjector.
-)
-exit /b 0
+function Install-Injector {
+    param([switch]$Force)
+
+    if ((Test-Path -LiteralPath $InjectorExe) -and -not $Force) { return }
+
+    # Only download when there is no source. A rebuild never deletes existing source.
+    if (-not (Test-Path -LiteralPath $InjectorProj)) {
+        $temp = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid())
+        $null = New-Item -ItemType Directory -Path $temp
+        try {
+            Write-Host 'Downloading SharpMonoInjector...' -ForegroundColor Cyan
+            [Net.ServicePointManager]::SecurityProtocol =
+                [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            $zip = Join-Path $temp 'injector.zip'
+            Invoke-WebRequest -Uri $InjectorZip -OutFile $zip -UseBasicParsing
+            Expand-Archive -LiteralPath $zip -DestinationPath $temp
+
+            $source = Get-ChildItem -LiteralPath $temp -Directory | Select-Object -First 1
+            $null = New-Item -ItemType Directory -Path $InjectorDir -Force
+            Copy-Item -Path (Join-Path $source.FullName '*') -Destination $InjectorDir -Recurse -Force
+        }
+        finally {
+            Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Write-Host 'Building SharpMonoInjector...' -ForegroundColor Cyan
+    # Build only the console project; the solution also holds a GUI and an example DLL.
+    $buildArgs = @('build', $InjectorProj, '-c', 'Release', '--nologo')
+    if ($Force) { $buildArgs += '--no-incremental' }
+    Invoke-DotNet $buildArgs
+
+    if (-not (Test-Path -LiteralPath $InjectorExe)) { throw "Build finished, but $InjectorExe is missing." }
+    Write-Host 'SharpMonoInjector is ready.' -ForegroundColor Green
+}
+
+function Invoke-Injection {
+    # Check the game first so you don't wait on a build just to find it isn't running.
+    if (-not (Get-Process -Name $Settings.GameName -ErrorAction SilentlyContinue)) {
+        throw "$($Settings.GameName) is not running. Start the game and try again."
+    }
+
+    if ($Settings.AutoBuild) { Build-Project }
+
+    $dll = Get-DllPath
+    if (-not (Test-Path -LiteralPath $dll)) { throw "DLL not found: $dll" }
+
+    Install-Injector
+
+    Write-Host "Injecting $($Settings.ProjectName).dll..." -ForegroundColor Cyan
+    $output = & $InjectorExe inject -p $Settings.GameName -a $dll -n $Settings.ProjectName -c Loader -m Load | Out-String
+    Write-Host $output.Trim()
+    # smi.exe exits with 0 even on failure. It prints "<dll>: 0x<address>" only on success.
+    if ($LASTEXITCODE -ne 0 -or $output -notmatch '\.dll: 0x[0-9A-F]+') { throw 'Injection failed.' }
+    Write-Host 'Injection completed.' -ForegroundColor Green
+}
+
+# --- Menu -------------------------------------------------------------------
+
+function Show-Menu {
+    Clear-Host
+    $auto = if ($Settings.AutoBuild) { 'on' } else { 'off' }
+    Write-Host @"
+
+  SharpMonoInjector Manager
+  -------------------------
+  Project:    $($Settings.ProjectName)
+  Target:     $($Settings.GameName)
+  Auto-build: $auto
+
+  [1] Inject DLL into process
+  [2] Build project only
+  [3] Rebuild injector
+  [4] Settings
+  [X] Exit
+
+"@
+}
+
+Import-Settings
+
+if ($Action -ne 'Menu') {
+    try {
+        if ($Action -eq 'Build') { Build-Project } else { Invoke-Injection }
+        exit 0
+    }
+    catch {
+        Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
+        exit 1
+    }
+}
+
+$Host.UI.RawUI.WindowTitle = 'SharpMonoInjector Manager'
+
+while ($true) {
+    Show-Menu
+    $choice = (Read-Host 'Select an option').Trim()
+    if ($choice -eq 'x') { break }
+    if ($choice -notin '1', '2', '3', '4') { continue }
+
+    try {
+        switch ($choice) {
+            '1' { Invoke-Injection }
+            '2' { Build-Project }
+            '3' { Install-Injector -Force }
+            '4' { Update-Settings }
+        }
+    }
+    catch {
+        Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
+    }
+    $null = Read-Host 'Press Enter to continue'
+}

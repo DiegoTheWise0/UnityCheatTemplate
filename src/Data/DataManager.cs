@@ -1,8 +1,6 @@
-﻿#pragma warning disable CS8618
-#pragma warning disable CS8625
-
-using UnityCheatTemplate.Data.Json;
+﻿using UnityCheatTemplate.Data.Json;
 using UnityCheatTemplate.Interfaces;
+using UnityCheatTemplate.Utilities;
 
 namespace UnityCheatTemplate.Data;
 
@@ -15,13 +13,31 @@ internal sealed class DataManager : ILoadable, ISingleton
     /// <summary>
     /// Gets the current settings configuration loaded from disk.
     /// </summary>
-    internal SettingsFile SettingsFile { get; private set; }
+    internal SettingsFile SettingsFile { get; private set; } = null!;
+
+    /// <summary>
+    /// Gets the root directory where this cheat's persisted data is stored,
+    /// located under the game directory and named after <see cref="CheatInfo.Name"/>.
+    /// </summary>
+    internal static string MainDirectory => Path.Combine(Utils.GetPathToGame(), CheatInfo.Name + "Data");
+
+    /// <summary>
+    /// Gets the directory where menu skin JSON files are stored,
+    /// located inside <see cref="MainDirectory"/>.
+    /// </summary>
+    internal static string SkinDirectory => Path.Combine(MainDirectory, "MenuSkins");
 
     /// <summary>
     /// Loads the cheat settings and configuration data from disk.
     /// </summary>
     public void Load()
     {
+        if (!Directory.Exists(MainDirectory))
+            Directory.CreateDirectory(MainDirectory);
+
+        if (!Directory.Exists(SkinDirectory))
+            Directory.CreateDirectory(SkinDirectory);
+
         SettingsFile = new();
         SettingsFile.Load(data =>
         {
@@ -34,7 +50,7 @@ internal sealed class DataManager : ILoadable, ISingleton
     /// </summary>
     public void Unload()
     {
-        SettingsFile = null;
+        SettingsFile = null!;
     }
 
     /// <summary>
@@ -42,6 +58,12 @@ internal sealed class DataManager : ILoadable, ISingleton
     /// </summary>
     internal void Save()
     {
+        if (!Directory.Exists(MainDirectory))
+            Directory.CreateDirectory(MainDirectory);
+
+        if (!Directory.Exists(SkinDirectory))
+            Directory.CreateDirectory(SkinDirectory);
+
         SettingsFile?.Save();
     }
 }

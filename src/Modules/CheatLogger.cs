@@ -1,4 +1,4 @@
-﻿using UnityCheatTemplate.Utilities;
+﻿using UnityCheatTemplate.Data;
 
 namespace UnityCheatTemplate.Modules;
 
@@ -8,6 +8,7 @@ namespace UnityCheatTemplate.Modules;
 /// </summary>
 internal static class CheatLogger
 {
+    internal static bool Loadded { get; private set; }
     internal static List<string> Logs = [];
 
     /// <summary>
@@ -18,7 +19,7 @@ internal static class CheatLogger
     /// <summary>
     /// Gets the full file path to the log file in the game directory.
     /// </summary>
-    internal static string FilePath => Path.Combine(Utils.GetPathToGame(), FileName);
+    internal static string FilePath => Path.Combine(DataManager.MainDirectory, FileName);
 
     /// <summary>
     /// Initializes the logger by clearing any existing log file.
@@ -26,6 +27,7 @@ internal static class CheatLogger
     internal static void Load()
     {
         File.WriteAllText(FilePath, string.Empty);
+        Loadded = true;
     }
 
     /// <summary>
@@ -45,7 +47,7 @@ internal static class CheatLogger
     {
         string timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff");
         var format = $"{timestamp} [{tag}]: {msg}";
-        File.AppendAllText(FilePath, format + Environment.NewLine);
+        File.AppendAllText(FilePath, msg + Environment.NewLine);
         Logs.Add(format);
     }
 

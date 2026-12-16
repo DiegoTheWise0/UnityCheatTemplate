@@ -1,24 +1,31 @@
 ﻿using System.Reflection;
-using UnityCheatTemplate.Data;
+using UnityCheatTemplate.Data.Json;
+using UnityCheatTemplate.Enums;
 using UnityCheatTemplate.Interfaces;
+using UnityCheatTemplate.Modules.Menu.Skin;
+using UnityCheatTemplate.Modules.Menu.Widgets;
 using UnityEngine;
 
 namespace UnityCheatTemplate.Modules.Menu.Core;
 
 /// <summary>
-/// Main cheat menu UI system that provides a resizable window with tabbed interface.
+/// Main cheat menu UI: a resizable, skinnable window with a custom title bar and wrapping tab strip.
 /// Implements both ILoadable and ISingleton interfaces for managed lifecycle and singleton access.
 /// </summary>
 internal sealed class CheatMenuUI : ILoadable, ISingleton
 {
+    // Unique-ish id so we never collide with another mod's GUI window (id 0 is very common).
+    private const int WindowId = 0x7C4D;
+
     private bool _loaded;
     private bool _isOpen;
 
-    private static List<CheatMenuTab> _allTabs = [];
-    private static uint _currentTab;
+    private CustomInput? _openMenuInput;
 
-    internal GUIStyle? Style;
-    private GUIStyle? _resizeStyle;
+    private static List<CheatMenuTab> _allTabs = [];
+
+    /// <summary>Watermark style of the active skin (kept for compatibility with the old field).</summary>
+    internal GUIStyle? Style => _loaded ? SkinManager.Current?.Styles?.Watermark : null;
 
     /// <summary>
     /// The current position and size of the cheat menu window.
@@ -28,19 +35,25 @@ internal sealed class CheatMenuUI : ILoadable, ISingleton
     private readonly Vector2 _minWindowSize = new(500f, 500f);
     private readonly Vector2 _maxWindowSize = new(1200f, 900f);
 
-    private Rect _resizeHandle = new(0, 0, 20, 20);
-    private bool _isResizing;
+    private Vector2? _pendingSize;
     private Vector2 _menuScrollPos;
-    private Vector2 _tabScrollPos;
+    private readonly GUIContent _measure = new();
+
+    private readonly TooltipPopup _tooltipPopup = new();
+    private readonly TabBarWidget _tabBarWidget = new();
 
     /// <summary>
     /// Initializes and loads the cheat menu system.
     /// </summary>
     public void Load()
     {
-        _currentTab = 0;
+        SkinManager.Initialize();
+
+        _tabBarWidget.Value = 0;
         LoadTabs();
         _loaded = true;
+        _openMenuInput = new(VKey.Insert);
+        _openMenuInput.KeyDown += UpdateMenuState;
     }
 
     /// <summary>
@@ -48,10 +61,20 @@ internal sealed class CheatMenuUI : ILoadable, ISingleton
     /// </summary>
     public void Unload()
     {
+        if (_openMenuInput != null)
+        {
+            _openMenuInput.KeyDown -= UpdateMenuState;
+            _openMenuInput.Dispose();
+        }
+
         _loaded = false;
         _allTabs.Clear();
-        Style = null;
-        _resizeStyle = null;
+        SkinManager.Shutdown();
+    }
+
+    private void UpdateMenuState()
+    {
+        _isOpen = !_isOpen;
     }
 
     /// <summary>
@@ -64,11 +87,10 @@ internal sealed class CheatMenuUI : ILoadable, ISingleton
             Assembly assembly = Assembly.GetExecutingAssembly();
 
             Type[] allTypes = assembly.GetTypes();
-            List<Type> tabTypes = allTypes
+            List<Type> tabTypes = [.. allTypes
                 .Where(type =>
                     !type.IsAbstract &&
-                    typeof(CheatMenuTab).IsAssignableFrom(type))
-                .ToList();
+                    typeof(CheatMenuTab).IsAssignableFrom(type))];
 
             foreach (Type tabType in tabTypes)
             {
@@ -92,44 +114,34 @@ internal sealed class CheatMenuUI : ILoadable, ISingleton
     }
 
     /// <summary>
-    /// Updates the cheat menu state each frame.
-    /// </summary>
-    internal void Update()
-    {
-        if (Input.GetKeyDown(KeyCode.Insert))
-        {
-            _isOpen = !_isOpen;
-        }
-    }
-
-    /// <summary>
     /// Renders the cheat menu GUI elements.
     /// </summary>
     internal void OnGUI()
     {
         if (!_loaded) return;
 
+        SkinManager.BeginFrame();
 
-        Style ??= new GUIStyle(GUI.skin.label)
+        MenuSkin skin = SkinManager.Current;
+        if (!skin.EnsureBuilt()) return;
+
+        GUISkin previousSkin = GUI.skin;
+        Color previousColor = GUI.color;
+        Color previousBackground = GUI.backgroundColor;
+        Color previousContent = GUI.contentColor;
+
+        GUI.skin = skin.GUISkin;
+        GUI.color = Color.white;
+        GUI.backgroundColor = Color.white;
+        GUI.contentColor = Color.white;
+
+        try
         {
-            normal = { textColor = Color.white },
-            fontStyle = FontStyle.Bold,
-            fontSize = 12,
-            padding = new RectOffset(4, 4, 2, 2)
-        };
+            DrawWatermark(skin.Styles!);
 
-        _resizeStyle ??= new GUIStyle(GUI.skin.label)
-        {
-            normal = { textColor = new Color(0.7f, 0.7f, 0.7f, 0.8f) },
-            alignment = TextAnchor.MiddleCenter,
-            fontSize = 10,
-            padding = new RectOffset(0, 0, 0, 0)
-        };
+            if (!_isOpen) return;
 
-        DrawWatermark();
-
-        if (_isOpen)
-        {
+            Cursor.visible = true;
 
             WindowRect.width = Mathf.Clamp(WindowRect.width, _minWindowSize.x, _maxWindowSize.x);
             WindowRect.height = Mathf.Clamp(WindowRect.height, _minWindowSize.y, _maxWindowSize.y);
@@ -138,207 +150,172 @@ internal sealed class CheatMenuUI : ILoadable, ISingleton
             WindowRect.y = Mathf.Clamp(WindowRect.y, 0, Screen.height - 50);
 
             WindowRect = GUILayout.Window(
-                0,
+                WindowId,
                 WindowRect,
                 MenuContent,
-                CheatInfo.Name,
-                GUILayout.MinWidth(_minWindowSize.x),
-                GUILayout.MinHeight(_minWindowSize.y)
+                string.Empty,
+                GUILayout.Width(WindowRect.width),
+                GUILayout.Height(WindowRect.height)
             );
 
-            _resizeHandle = new Rect(
-                WindowRect.x + WindowRect.width - 24,
-                WindowRect.y + WindowRect.height - 24,
-                24,
-                24
-            );
-
-            GUI.Box(_resizeHandle, "↘", _resizeStyle);
-            HandleResize();
+            if (_pendingSize is { } size)
+            {
+                WindowRect.width = size.x;
+                WindowRect.height = size.y;
+                _pendingSize = null;
+            }
         }
-    }
-
-    /// <summary>
-    /// Handles window resizing logic and mouse interaction.
-    /// </summary>
-    private void HandleResize()
-    {
-        Event currentEvent = Event.current;
-        Vector2 mousePos = currentEvent.mousePosition;
-
-        bool mouseOverHandle = _resizeHandle.Contains(mousePos);
-
-        if (mouseOverHandle)
+        finally
         {
-            Cursor.SetCursor(null, Vector2.zero, CursorMode.Auto);
-        }
-
-        if (currentEvent.type == EventType.MouseDown && mouseOverHandle)
-        {
-            _isResizing = true;
-            currentEvent.Use();
-        }
-
-        if (currentEvent.type == EventType.MouseUp)
-        {
-            _isResizing = false;
-        }
-
-        if (_isResizing && currentEvent.type == EventType.MouseDrag)
-        {
-            float newWidth = Mathf.Clamp(
-                mousePos.x - WindowRect.x,
-                _minWindowSize.x,
-                _maxWindowSize.x
-            );
-
-            float newHeight = Mathf.Clamp(
-                mousePos.y - WindowRect.y,
-                _minWindowSize.y,
-                _maxWindowSize.y
-            );
-
-            WindowRect = new Rect(
-                WindowRect.x,
-                WindowRect.y,
-                newWidth,
-                newHeight
-            );
-
-            currentEvent.Use();
+            GUI.skin = previousSkin;
+            GUI.color = previousColor;
+            GUI.backgroundColor = previousBackground;
+            GUI.contentColor = previousContent;
         }
     }
 
     /// <summary>
     /// Draws the cheat watermark in the corner of the screen.
     /// </summary>
-    private void DrawWatermark()
+    private void DrawWatermark(SkinStyles st)
     {
-        if (Style == null) return;
-
-        GUI.backgroundColor = new Color(23f / 255f, 23f / 255f, 23f / 255f, 1f);
-        GUI.contentColor = Color.white;
-        GUI.color = Singleton<DataManager>.Instance.SettingsFile.c_Theme;
-
         string watermark = $"{CheatInfo.Name} | v{CheatInfo.Version}";
         if (!_isOpen)
-        {
             watermark += " | Press INSERT";
-        }
 
-        GUI.Label(new Rect(10f, 5f, 500f, 25f), watermark, Style);
+        Rect rect = new(10f, 6f, 500f, 22f);
+
+        GUI.color = new Color(0f, 0f, 0f, 0.6f);
+        GUI.Label(new Rect(rect.x + 1f, rect.y + 1f, rect.width, rect.height), watermark, st.Watermark);
+
+        GUI.color = Color.white;
+        GUI.Label(rect, watermark, st.Watermark);
     }
 
     /// <summary>
-    /// Draws a tooltip near the mouse cursor if tooltip text is available.
-    /// </summary>
-    internal void DrawTooltip()
-    {
-        if (string.IsNullOrEmpty(UI.Tooltip))
-            return;
-
-        GUIStyle tooltipStyle = GUI.skin.label;
-        GUIContent tooltipContent = new(UI.Tooltip);
-
-        float maxWidth = 300f;
-        float tooltipWidth = Mathf.Min(tooltipStyle.CalcSize(tooltipContent).x + 20f, maxWidth);
-        float tooltipHeight = tooltipStyle.CalcHeight(tooltipContent, tooltipWidth - 20f) + 20f;
-
-        Vector2 mousePos = Event.current.mousePosition;
-
-        float x = mousePos.x + 20f;
-        float y = mousePos.y + 20f;
-
-        if (x + tooltipWidth > Screen.width)
-            x = Screen.width - tooltipWidth - 10f;
-
-        if (y + tooltipHeight > Screen.height)
-            y = mousePos.y - tooltipHeight - 10f;
-
-        Rect tooltipRect = new(x, y, tooltipWidth, tooltipHeight);
-
-        GUI.Box(tooltipRect, GUIContent.none, tooltipStyle);
-        GUI.Label(new Rect(tooltipRect.x + 10f, tooltipRect.y + 10f,
-            tooltipWidth - 20f, tooltipHeight - 20f), UI.Tooltip, tooltipStyle);
-    }
-
-    /// <summary>
-    /// Renders the main menu content including tabs and current tab content.
+    /// Renders the main menu content: title bar, tabs and the current tab.
     /// </summary>
     /// <param name="windowID">The Unity GUI window identifier.</param>
     private void MenuContent(int windowID)
     {
-        GUI.DragWindow(new Rect(0, 0, WindowRect.width, 20));
+        MenuSkin skin = SkinManager.Current;
+        SkinStyles st = skin.Styles!;
 
-        GUILayout.BeginVertical();
-        GUILayout.Space(5);
+        // Snapshot the tab for this event: clicking a tab changes _currentTab, but the controls
+        // drawn below must stay identical between Layout and the click event to keep IMGUI happy.
+        uint shownTab = _tabBarWidget.Value;
 
-        if (_allTabs.Count > 6)
+        DrawTitleBar(skin, st);
 
-        {
-            _tabScrollPos = GUILayout.BeginScrollView(_tabScrollPos, false, true,
-                GUILayout.Height(40), GUILayout.ExpandWidth(true));
+        GUILayout.BeginVertical(st.Body);
 
-            GUILayout.BeginHorizontal(GUILayout.ExpandWidth(true));
-
-            foreach (var tab in _allTabs)
-            {
-
-                UI.Tab(tab.TabName, ref _currentTab, tab.TabIndex, false, 120, 32);
-                GUILayout.Space(2);
-
-            }
-
-            GUILayout.EndHorizontal();
-            GUILayout.EndScrollView();
-        }
-        else
-        {
-            GUILayout.BeginHorizontal(GUILayout.ExpandWidth(true));
-            GUILayout.FlexibleSpace();
-
-            foreach (var tab in _allTabs)
-            {
-                UI.Tab(tab.TabName, ref _currentTab, tab.TabIndex, false, 100, 32);
-                GUILayout.Space(4);
-
-            }
-
-            GUILayout.FlexibleSpace();
-            GUILayout.EndHorizontal();
-        }
-
-        GUILayout.Space(2);
-
-        UI.Divider(1.5f);
-        GUILayout.Space(2);
+        DrawTabs();
+        UIWidgets.DrawDivider(1f, null, 4);
 
         _menuScrollPos = GUILayout.BeginScrollView(_menuScrollPos,
-            GUI.skin.scrollView, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
+            GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
 
-        UI.ResetTooltip();
+        TooltipPopup.ResetTooltip();
 
-        var currentTab = _allTabs.FirstOrDefault(tab => tab.TabIndex == _currentTab);
+        CheatMenuTab? currentTab = _allTabs.FirstOrDefault(tab => tab.TabIndex == shownTab);
+        GUILayout.BeginVertical(st.Content);
+
         if (currentTab != null)
         {
-
-            GUILayout.BeginVertical(GUILayout.ExpandWidth(true));
-            GUILayout.Space(8);
-
             currentTab.OnGUI();
-
-            GUILayout.Space(8);
-            GUILayout.EndVertical();
         }
         else
         {
-            _currentTab = 0;
-            GUILayout.Label("No tab selected", GUI.skin.label);
+            _tabBarWidget.Value = 0;
+            GUILayout.Label("No tab selected", st.LabelDim);
         }
 
+        GUILayout.EndVertical();
         GUILayout.EndScrollView();
         GUILayout.EndVertical();
 
-        DrawTooltip();
+        DrawResizeGrip(skin);
+        _tooltipPopup.Draw(WindowRect.size);
+    }
+
+    private void DrawTitleBar(MenuSkin skin, SkinStyles st)
+    {
+        Rect bar = GUILayoutUtility.GetRect(0f, skin.TitleBarHeight, GUILayout.ExpandWidth(true));
+
+        _measure.text = CheatInfo.Name;
+        float titleWidth = st.Title.CalcSize(_measure).x;
+
+        GUI.Label(new Rect(bar.x + 14f, bar.y, titleWidth + 4f, bar.height), CheatInfo.Name, st.Title);
+        GUI.Label(new Rect(bar.x + 14f + titleWidth + 8f, bar.y + 1f, 120f, bar.height), $"v{CheatInfo.Version}", st.Version);
+
+        Rect close = new(bar.xMax - 32f, bar.y + (bar.height - 24f) * 0.5f, 24f, 24f);
+        if (GUI.Button(close, "×", st.IconButton))
+            _isOpen = false;
+
+        UIWidgets.DrawDivider(1.5f, skin.Accent, 0);
+
+        // drag only by the title bar, leaving the close button clickable
+        GUI.DragWindow(new Rect(0f, 0f, WindowRect.width - 40f, skin.TitleBarHeight));
+    }
+
+    /// <summary>
+    /// Draws the tab strip, wrapping onto extra rows instead of scrolling when there are many tabs.
+    /// </summary>
+    private void DrawTabs()
+    {
+        _tabBarWidget.Tabs = _allTabs;
+        _tabBarWidget.MaxWidth = WindowRect.width - 24f;
+        _tabBarWidget.Draw();
+    }
+
+    /// <summary>
+    /// Resize grip in the bottom-right corner, handled inside the window so the window cannot swallow its events.
+    /// </summary>
+    private void DrawResizeGrip(MenuSkin skin)
+    {
+        Rect grip = new(WindowRect.width - 20f, WindowRect.height - 20f, 20f, 20f);
+        int id = GUIUtility.GetControlID(FocusType.Passive);
+        Event e = Event.current;
+
+        switch (e.GetTypeForControl(id))
+        {
+            case EventType.MouseDown when e.button == 0 && grip.Contains(e.mousePosition):
+                GUIUtility.hotControl = id;
+                e.Use();
+                break;
+
+            case EventType.MouseDrag when GUIUtility.hotControl == id:
+                _pendingSize = new Vector2(
+                    Mathf.Clamp(e.mousePosition.x, _minWindowSize.x, _maxWindowSize.x),
+                    Mathf.Clamp(e.mousePosition.y, _minWindowSize.y, _maxWindowSize.y));
+                e.Use();
+                break;
+
+            case EventType.MouseUp when GUIUtility.hotControl == id:
+                GUIUtility.hotControl = 0;
+                e.Use();
+                break;
+        }
+
+        if (e.type == EventType.Repaint)
+        {
+            Color previous = GUI.color;
+            Color dot = skin.TextDim;
+            dot.a = grip.Contains(e.mousePosition) || GUIUtility.hotControl == id ? 1f : 0.55f;
+            GUI.color = dot;
+
+            // little triangle of dots
+            for (int i = 0; i < 3; i++)
+            {
+                for (int j = 0; j <= i; j++)
+                {
+                    GUI.DrawTexture(
+                        new Rect(grip.xMax - 6f - j * 4f, grip.yMax - 6f - (i - j) * 4f, 2f, 2f),
+                        Texture2D.whiteTexture);
+                }
+            }
+
+            GUI.color = previous;
+        }
     }
 }

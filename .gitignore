@@ -1,4 +1,5 @@
-﻿/.vs
+﻿injector.settings.json
+/.vs
 /src/.vs
 /src/bin
 /src/obj

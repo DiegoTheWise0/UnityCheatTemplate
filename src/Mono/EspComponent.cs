@@ -1,21 +1,28 @@
-﻿using UnityCheatTemplate.Interfaces;
+﻿using UnityCheatTemplate.Modules;
 using UnityEngine;
 
-namespace UnityCheatTemplate.Modules.Cheats;
+namespace UnityCheatTemplate.Mono;
 
 /// <summary>
-/// Provides ESP rendering functionality for visualizing game objects in 3D space.
-/// This class implements the singleton pattern to ensure only one instance exists throughout the application.
+/// A sub-component that renders ESP overlays for a host
+/// component of type <typeparamref name="T"/> via <see cref="OnGUI"/>.
 /// </summary>
-internal sealed class EspCheat : ISingleton
+/// <typeparam name="T">The host component type whose instances get ESP rendering.</typeparam>
+internal abstract class EspComponent<T> : SubComponent<EspComponent<T>, T> where T : MonoBehaviour
 {
     /// <summary>
-    /// Called by Unity's GUI system to render GUI elements.
-    /// This method should be called from OnGUI() in your main cheat window or renderer.
+    /// Unity <c>OnGUI</c> callback; delegates to <see cref="RenderEsp"/> for the host component.
     /// </summary>
-    internal void OnGUI()
+    private void OnGUI()
     {
+        RenderEsp(Base);
     }
+
+    /// <summary>
+    /// Renders ESP for the given host component. Implemented by each concrete ESP component.
+    /// </summary>
+    /// <param name="comp">The host component to render ESP for.</param>
+    internal abstract void RenderEsp(T comp);
 
     /// <summary>
     /// Renders an ESP element for a game object at the specified world position.
@@ -26,7 +33,7 @@ internal sealed class EspCheat : ISingleton
     /// <param name="color">The color of the ESP element.</param>
     /// <param name="Range">The maximum render distance for the ESP element. Default is float.MaxValue (unlimited).</param>
     /// <param name="tracer">Whether to draw a tracer line from screen center to the ESP element.</param>
-    internal void RenderEspElement(Vector3 worldPos, (float x, float y) size, string name, Color color, float Range = float.MaxValue, bool tracer = false)
+    internal void RenderEspElement(Vector3 worldPos, Vector2 size, string name, Color color, float Range = float.MaxValue, bool tracer = false)
     {
         var cam = Camera.main;
         Vector3 viewportPos = cam.WorldToViewportPoint(worldPos);

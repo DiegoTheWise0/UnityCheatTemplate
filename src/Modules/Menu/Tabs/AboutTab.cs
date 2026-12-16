@@ -5,7 +5,10 @@ namespace UnityCheatTemplate.Modules.Menu.Tabs;
 
 internal sealed class AboutTab : CheatMenuTab
 {
+    /// <inheritdoc />
     internal override string TabName => "About";
+
+    /// <inheritdoc />
     internal override uint TabIndex => 0;
 
     internal override void OnGUI()

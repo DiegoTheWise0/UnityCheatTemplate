@@ -37,7 +37,6 @@ internal sealed class MonoCheat : MonoBehaviour
         DontDestroyOnLoad(monoCheat);
 
         Singleton<CheatMenuUI>.Instance.Load();
-        Singleton<KeyBinder>.Instance.Load();
     }
 
     /// <summary>
@@ -53,9 +52,6 @@ internal sealed class MonoCheat : MonoBehaviour
 
         Singleton<CheatMenuUI>.Instance.Unload();
         Singleton<CheatMenuUI>.Dispose();
-        Singleton<KeyBinder>.Instance.Unload();
-        Singleton<KeyBinder>.Dispose();
-        Singleton<EspCheat>.Dispose();
         Singleton<TriggerCheat>.Dispose();
     }
 
@@ -63,7 +59,7 @@ internal sealed class MonoCheat : MonoBehaviour
     /// Unity MonoBehaviour callback called when the component is initialized.
     /// Ensures singleton pattern, initializes Harmony patching, and sets up the instance.
     /// </summary>
-    public void Awake()
+    internal void Awake()
     {
         if (Instance != null && Instance != this)
         {
@@ -74,16 +70,23 @@ internal sealed class MonoCheat : MonoBehaviour
         Instance = this;
 
         harmony = new(CheatInfo.GUID);
-        harmony.PatchAll();
+        try
+        {
+            harmony.PatchAll();
+        }
+        catch (Exception ex)
+        {
+            CheatLogger.Error(ex);
+        }
     }
 
     /// <summary>
     /// Unity MonoBehaviour callback called when the component is being destroyed.
     /// Cleans up Harmony patches and resets the harmony instance.
     /// </summary>
-    public void OnDestroy()
+    internal void OnDestroy()
     {
-        harmony?.UnpatchSelf();
+        harmony?.UnpatchAll();
         harmony = null;
     }
 
@@ -91,20 +94,21 @@ internal sealed class MonoCheat : MonoBehaviour
     /// Unity MonoBehaviour callback called every frame.
     /// Updates all cheat modules that require per-frame processing.
     /// </summary>
-    public void Update()
+    internal void Update()
     {
-        Singleton<KeyBinder>.Instance.Update();
-        Singleton<CheatMenuUI>.Instance.Update();
         Singleton<TriggerCheat>.Instance.Update();
+        if (Application.isFocused)
+        {
+            CustomInput.UpdateAll?.Invoke(Time.deltaTime);
+        }
     }
 
     /// <summary>
     /// Unity MonoBehaviour callback for rendering GUI elements.
     /// Renders all cheat modules that have GUI components (menu, ESP, etc.).
     /// </summary>
-    public void OnGUI()
+    internal void OnGUI()
     {
         Singleton<CheatMenuUI>.Instance.OnGUI();
-        Singleton<EspCheat>.Instance.OnGUI();
     }
 }

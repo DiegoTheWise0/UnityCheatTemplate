@@ -1,106 +1,90 @@
-﻿using UnityCheatTemplate.Interfaces;
+﻿using UnityCheatTemplate.Enums;
+using UnityCheatTemplate.Interfaces;
 using UnityEngine;
 
 namespace UnityCheatTemplate.Modules.Cheats;
 
 /// <summary>
-/// Provides trigger bot functionality for automatically targeting and interacting with nearby game objects.
-/// This class implements the singleton pattern to ensure only one instance exists throughout the application.
+/// Targets the object closest to the crosshair while the trigger key is active.
 /// </summary>
 internal sealed class TriggerCheat : ISingleton
 {
+    private const float DefaultMaxAngle = 1.2f;
+    private const float MinMaxAngle = 0.5f;
+
+    private static readonly CustomInput TriggerInput = new(VKey.MButton);
+
+    private static MonoBehaviour? triggerObject;
+
     /// <summary>
-    /// Retrieves all MonoBehaviour components that should be considered for trigger bot targeting.
+    /// Returns the candidate components. Return a cached array here; don't search the scene on every call.
     /// </summary>
-    /// <returns>An array of MonoBehaviour components to evaluate for triggering.</returns>
     private static MonoBehaviour[] GetMonoBehaviours()
     {
         return [];
     }
 
-    private static MonoBehaviour? triggerObject;
-
-    /// <summary>
-    /// Updates the trigger bot logic each frame. This method should be called from Unity's Update() method.
-    /// Evaluates nearby objects and selects the best target based on screen position and angle.
-    /// </summary>
     internal void Update()
     {
         triggerObject = null;
+
+        if (!TriggerInput.IsKeyDown) return;
+
         var monos = GetMonoBehaviours();
-        if (monos.Length <= 0) return;
+        if (monos.Length == 0) return;
 
-        Camera mainCamera = Camera.main;
-        if (mainCamera == null) return;
+        var camera = Camera.main;
+        if (camera == null) return;
 
-        float defaultMaxAngle = 1.2f;
+        triggerObject = FindTarget(monos, camera.transform);
+        if (triggerObject != null) Trigger(triggerObject);
+    }
+
+    private static MonoBehaviour? FindTarget(MonoBehaviour[] monos, Transform view)
+    {
+        Vector3 origin = view.position;
+        Vector3 forward = view.forward;
+
         float closestAngle = float.MaxValue;
-        MonoBehaviour? closestMono = null;
+        MonoBehaviour? closest = null;
 
         foreach (var mono in monos)
         {
             if (mono == null) continue;
 
-            Vector3 pos = Vector3.zero;
-            float currentMaxAngle = defaultMaxAngle;
+            GetTargetInfo(mono, out Vector3 position, out float maxAngle);
 
-            // Make logic to get Specified components position and angle
-            {
+            float angle = Vector3.Angle(forward, position - origin);
+            if (angle >= closestAngle || angle >= Mathf.Max(maxAngle, MinMaxAngle)) continue;
 
-            }
-
-            if (currentMaxAngle < 0.5f)
-            {
-                currentMaxAngle = 0.5f;
-            }
-
-            Vector3 screenPoint = mainCamera.WorldToViewportPoint(pos);
-
-            if (screenPoint.z > 0 &&
-                screenPoint.x > 0 && screenPoint.x < 1 &&
-                screenPoint.y > 0 && screenPoint.y < 1)
-            {
-                Vector2 viewportCenter = new(0.5f, 0.5f);
-                Vector2 objectPos = new(screenPoint.x, screenPoint.y);
-                float angle = Vector2.Angle(viewportCenter, objectPos);
-
-                if (angle < currentMaxAngle && angle < closestAngle)
-                {
-                    closestAngle = angle;
-                    closestMono = mono;
-                }
-            }
+            closestAngle = angle;
+            closest = mono;
         }
 
-        triggerObject = closestMono;
-        Trigger();
+        return closest;
+    }
+
+    private static void GetTargetInfo(MonoBehaviour mono, out Vector3 position, out float maxAngle)
+    {
+        // Add per component logic here.
+        position = mono.transform.position;
+        maxAngle = DefaultMaxAngle;
+    }
+
+    private static void Trigger(MonoBehaviour target)
+    {
+        // Add the interaction here.
     }
 
     /// <summary>
-    /// Performs the trigger action when conditions are met. This method is called automatically by Update().
-    /// Currently checks for middle mouse button press but requires additional logic for actual triggering.
+    /// Widens the angle tolerance for heavier and faster objects (up to 3x the default).
     /// </summary>
-    private static void Trigger()
+    private static float GetRigidbodyAngle(Rigidbody rb)
     {
-        if (!Input.GetKeyDown(KeyCode.Mouse2)) return;
-
-
-    }
-
-    /// <summary>
-    /// Adjusts the maximum target angle based on a Rigidbody's mass and velocity.
-    /// Objects with higher mass and velocity get a larger target angle tolerance.
-    /// </summary>
-    /// <param name="rb">The Rigidbody component to evaluate for angle adjustment.</param>
-    /// <param name="currentMaxAngle">Reference to the current maximum angle value to be modified.</param>
-    /// <param name="defaultMaxAngle">The default maximum angle value to use as a baseline.</param>
-    private void SetAngleFromRigidBody(Rigidbody rb, ref float currentMaxAngle, float defaultMaxAngle)
-    {
-        if (rb != null)
-        {
-            float massFactor = Mathf.Clamp(rb.mass, 0.1f, 10f) / 10f;
-            float velocityFactor = Mathf.Clamp(rb.velocity.magnitude, 0f, 10f) / 10f;
-            currentMaxAngle = defaultMaxAngle * (1f + massFactor + velocityFactor);
-        }
+        float massFactor = Mathf.Clamp(rb.mass, 0.1f, 10f) / 10f;
+#pragma warning disable CS0618 // Type or member is obsolete
+        float velocityFactor = Mathf.Min(rb.velocity.magnitude, 10f) / 10f;
+#pragma warning restore CS0618
+        return DefaultMaxAngle * (1f + massFactor + velocityFactor);
     }
 }
