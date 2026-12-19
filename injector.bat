@@ -20,9 +20,7 @@ Set-Location -LiteralPath $Root
 
 $SettingsFile = Join-Path $Root 'injector.settings.json'
 $InjectorDir  = Join-Path $Root 'submodules\SharpMonoInjector'
-$InjectorProj = Join-Path $InjectorDir 'src\SharpMonoInjector.Console\SharpMonoInjector.Console.csproj'
-$InjectorExe  = Join-Path $InjectorDir 'build\release\smi.exe'
-$InjectorZip  = 'https://github.com/warbler/SharpMonoInjector/archive/refs/heads/master.zip'
+$InjectorZip  = 'https://github.com/wh0am15533/SharpMonoInjector/archive/6f2a7c3c654e9774dfac35a0c6ac7bcdbe101553.zip'
 
 $Settings = [ordered]@{
     ProjectName = 'UnityCheatTemplate'
@@ -89,13 +87,57 @@ function Build-Project {
     Write-Host 'Build completed.' -ForegroundColor Green
 }
 
+# Finds the console project wherever the fork keeps it.
+function Get-InjectorProject {
+    if (-not (Test-Path -LiteralPath $InjectorDir)) { return $null }
+    Get-ChildItem -LiteralPath $InjectorDir -Recurse -Filter '*.csproj' -File |
+        Where-Object { $_.Name -match 'Console|smi' } |
+        Select-Object -First 1 -ExpandProperty FullName
+}
+
+# Finds the newest built smi.exe, ignoring intermediate obj folders.
+function Get-InjectorExe {
+    if (-not (Test-Path -LiteralPath $InjectorDir)) { return $null }
+    Get-ChildItem -LiteralPath $InjectorDir -Recurse -Filter 'smi.exe' -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -notmatch '[\\/]obj[\\/]' } |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -First 1 -ExpandProperty FullName
+}
+
+# smi.exe calls Console.Clear(), which throws when output is redirected.
+# Wrap the call so the script can capture the output and show only the result.
+# The lookbehind skips calls that are already wrapped.
+function Repair-InjectorSource {
+    param([Parameter(Mandatory)][string]$Project)
+
+    $programCs = Join-Path (Split-Path -Parent $Project) 'Program.cs'
+    if (-not (Test-Path -LiteralPath $programCs)) { return }
+
+    $code = Get-Content -LiteralPath $programCs -Raw
+    $patched = $code -replace '(?<!try \{ (?:System\.)?)((?:System\.)?Console\.Clear\(\);)', 'try { $1 } catch (System.IO.IOException) { }'
+    if ($patched -ne $code) {
+        Set-Content -LiteralPath $programCs -Value $patched -Encoding UTF8 -NoNewline
+    }
+}
+
+# True when there is nothing left to patch (or no source to patch).
+function Test-InjectorPatched {
+    $proj = Get-InjectorProject
+    if (-not $proj) { return $true }
+    $programCs = Join-Path (Split-Path -Parent $proj) 'Program.cs'
+    if (-not (Test-Path -LiteralPath $programCs)) { return $true }
+    (Get-Content -LiteralPath $programCs -Raw) -notmatch '(?<!try \{ (?:System\.)?)(?:System\.)?Console\.Clear\(\);'
+}
+
 function Install-Injector {
     param([switch]$Force)
 
-    if ((Test-Path -LiteralPath $InjectorExe) -and -not $Force) { return }
+    if (-not $Force -and (Get-InjectorExe) -and (Test-InjectorPatched)) { return }
+
+    $proj = Get-InjectorProject
 
     # Only download when there is no source. A rebuild never deletes existing source.
-    if (-not (Test-Path -LiteralPath $InjectorProj)) {
+    if (-not $proj) {
         $temp = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid())
         $null = New-Item -ItemType Directory -Path $temp
         try {
@@ -113,15 +155,35 @@ function Install-Injector {
         finally {
             Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
         }
+
+        $proj = Get-InjectorProject
+        if (-not $proj) {
+            $found = (Get-ChildItem -LiteralPath $InjectorDir -Recurse -Filter '*.csproj' -File |
+                ForEach-Object { $_.FullName.Substring($InjectorDir.Length + 1) }) -join "`n  "
+            throw "No console project found in the download. Projects present:`n  $found"
+        }
     }
 
-    Write-Host 'Building SharpMonoInjector...' -ForegroundColor Cyan
+    Repair-InjectorSource -Project $proj
+
+    # The fork targets .NET Framework 4.0, which has no reference assemblies on a
+    # plain .NET SDK install. Pull them from NuGet and retarget to 4.8.
+    $propsFile = Join-Path $InjectorDir 'Directory.Build.props'
+    @'
+<Project>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+</Project>
+'@ | Set-Content -LiteralPath $propsFile -Encoding UTF8
+
+    Write-Host "Building $([IO.Path]::GetFileName($proj))..." -ForegroundColor Cyan
     # Build only the console project; the solution also holds a GUI and an example DLL.
-    $buildArgs = @('build', $InjectorProj, '-c', 'Release', '--nologo')
+    $buildArgs = @('build', $proj, '-c', 'Release', '--nologo', '-p:TargetFrameworkVersion=v4.8')
     if ($Force) { $buildArgs += '--no-incremental' }
     Invoke-DotNet $buildArgs
 
-    if (-not (Test-Path -LiteralPath $InjectorExe)) { throw "Build finished, but $InjectorExe is missing." }
+    if (-not (Get-InjectorExe)) { throw "Build finished, but smi.exe was not found under $InjectorDir." }
     Write-Host 'SharpMonoInjector is ready.' -ForegroundColor Green
 }
 
@@ -137,13 +199,27 @@ function Invoke-Injection {
     if (-not (Test-Path -LiteralPath $dll)) { throw "DLL not found: $dll" }
 
     Install-Injector
+    $exe = Get-InjectorExe
+    if (-not $exe) { throw "smi.exe not found under $InjectorDir." }
 
     Write-Host "Injecting $($Settings.ProjectName).dll..." -ForegroundColor Cyan
-    $output = & $InjectorExe inject -p $Settings.GameName -a $dll -n $Settings.ProjectName -c Loader -m Load | Out-String
-    Write-Host $output.Trim()
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'   # native stderr must not abort the script
+    try {
+        $output = & $exe inject -p $Settings.GameName -a $dll -n $Settings.ProjectName -c Loader -m Load 2>&1 | Out-String
+    }
+    finally {
+        $ErrorActionPreference = $previous
+    }
+
     # smi.exe exits with 0 even on failure. It prints "<dll>: 0x<address>" only on success.
-    if ($LASTEXITCODE -ne 0 -or $output -notmatch '\.dll: 0x[0-9A-F]+') { throw 'Injection failed.' }
-    Write-Host 'Injection completed.' -ForegroundColor Green
+    if ($output -match '\.dll: 0x[0-9A-F]+') {
+        Write-Host 'Injection completed.' -ForegroundColor Green
+    }
+    else {
+        Write-Host $output.Trim()
+        throw 'Injection failed.'
+    }
 }
 
 # --- Menu -------------------------------------------------------------------
